@@ -1,14 +1,15 @@
 package authentication
 
 import (
+	"context"
 	"errors"
 	"sync"
 )
 
 // Sessions is an abstraction of the session storage.
 type Sessions[T Ctx] interface {
-	Set(id string, session T) error
-	Get(id string) (T, error)
+	Set(ctx context.Context, id string, session T) error
+	Get(ctx context.Context, id string) (T, error)
 }
 
 // InMemorySessions implements the [Sessions] interface by storing sessions
@@ -61,7 +62,7 @@ func NewInMemorySessions[T Ctx]() Sessions[T] {
 	}
 }
 
-func (s *InMemorySessions[T]) Get(id string) (T, error) {
+func (s *InMemorySessions[T]) Get(_ context.Context, id string) (T, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	t, ok := s.sessions[id]
@@ -71,7 +72,7 @@ func (s *InMemorySessions[T]) Get(id string) (T, error) {
 	return t, nil
 }
 
-func (s *InMemorySessions[T]) Set(id string, session T) error {
+func (s *InMemorySessions[T]) Set(_ context.Context, id string, session T) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sessions[id] = session
