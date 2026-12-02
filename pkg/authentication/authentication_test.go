@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -145,6 +146,64 @@ func TestSessionHandling(t *testing.T) {
 	})
 }
 
+type sessionCtxKey struct{}
+
+type ctxCapturingSessionStore struct {
+	setCtx context.Context
+	getCtx context.Context
+	store  map[string]testContext
+}
+
+func (s *ctxCapturingSessionStore) Set(ctx context.Context, id string, session testContext) error {
+	s.setCtx = ctx
+	s.store[id] = session
+	return nil
+}
+
+func (s *ctxCapturingSessionStore) Get(ctx context.Context, id string) (testContext, error) {
+	s.getCtx = ctx
+	session, ok := s.store[id]
+	if !ok {
+		return nil, errors.New("session not found")
+	}
+	return session, nil
+}
+
+// TestSessionStoreReceivesRequestContext asserts that the context of the HTTP
+// request is passed through to the Sessions implementation, so custom session
+// stores (e.g. database backed) can use it for cancellation and tracing.
+func TestSessionStoreReceivesRequestContext(t *testing.T) {
+	encKey := generateEncryptionKey()
+	handler := &stubHandler{callbackCtx: newAuthContext("user"), encKey: encKey}
+	initHandler := func(_ context.Context, _ *zitadel.Zitadel) (authentication.Handler[testContext], error) {
+		return handler, nil
+	}
+
+	store := &ctxCapturingSessionStore{store: make(map[string]testContext)}
+	auth, err := authentication.New(context.Background(), nil, encKey, initHandler,
+		authentication.WithSessionStore[testContext](store),
+	)
+	require.NoError(t, err)
+
+	rec := httptest.NewRecorder()
+	callbackReq := httptest.NewRequest(http.MethodGet, "/auth/callback", nil).
+		WithContext(context.WithValue(context.Background(), sessionCtxKey{}, "callback-ctx"))
+	auth.ServeHTTP(rec, callbackReq)
+	require.Equal(t, http.StatusFound, rec.Code)
+	require.NotNil(t, store.setCtx)
+	assert.Equal(t, "callback-ctx", store.setCtx.Value(sessionCtxKey{}))
+
+	cookie := rec.Result().Cookies()[0]
+	lookupReq := httptest.NewRequest(http.MethodGet, "/protected", nil).
+		WithContext(context.WithValue(context.Background(), sessionCtxKey{}, "lookup-ctx"))
+	lookupReq.AddCookie(cookie)
+
+	_, err = auth.IsAuthenticated(lookupReq)
+	require.NoError(t, err)
+	require.NotNil(t, store.getCtx)
+	assert.Equal(t, "lookup-ctx", store.getCtx.Value(sessionCtxKey{}))
+}
+
 func newExpiredAuthContext(subject string) testContext {
 	return &zitadeloidc.UserInfoContext[*oidc.IDTokenClaims, *oidc.UserInfo]{
 		UserInfo: &oidc.UserInfo{Subject: subject},
@@ -171,7 +230,7 @@ func TestIsAuthenticated_ExpiredSession(t *testing.T) {
 		encKey := generateEncryptionKey()
 		sessions := authentication.NewInMemorySessions[testContext]()
 		sessionID := uuid.NewString()
-		require.NoError(t, sessions.Set(sessionID, newExpiredAuthContext("test-user")))
+		require.NoError(t, sessions.Set(context.Background(), sessionID, newExpiredAuthContext("test-user")))
 
 		auth, err := authentication.New(context.Background(), nil, encKey, initHandler,
 			authentication.WithSessionStore(sessions),
@@ -290,7 +349,7 @@ func TestLogout(t *testing.T) {
 
 			sessions := authentication.NewInMemorySessions[testContext]()
 			sessionID := uuid.NewString()
-			_ = sessions.Set(sessionID, newAuthContext("user"))
+			_ = sessions.Set(context.Background(), sessionID, newAuthContext("user"))
 
 			opts := []authentication.Option[testContext]{
 				authentication.WithSessionStore(sessions),

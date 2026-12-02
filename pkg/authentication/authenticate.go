@@ -198,7 +198,7 @@ func (a *Authenticator[T]) Callback(w http.ResponseWriter, req *http.Request) {
 
 	// Original stateful mode: Store session in memory.
 	id := uuid.NewString()
-	if err = a.sessions.Set(id, authCtx); err != nil {
+	if err = a.sessions.Set(req.Context(), id, authCtx); err != nil {
 		a.logger.Error("unable to save session", "error", err, "id", id)
 		http.Error(w, "session could not be stored", http.StatusInternalServerError)
 		return
@@ -269,7 +269,7 @@ func (a *Authenticator[T]) IsAuthenticated(req *http.Request) (T, error) {
 	}
 
 	// Original stateful mode: Use decrypted value as session ID to look up in the store.
-	session, err := a.sessions.Get(sessionValue)
+	session, err := a.sessions.Get(req.Context(), sessionValue)
 	if err != nil {
 		a.logger.Log(req.Context(), slog.LevelWarn, "no session found for cookie", "sessionID", sessionValue)
 		return t, ErrNoSession
