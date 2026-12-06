@@ -73,8 +73,12 @@ func validatePayload(payload []byte, sigHeader string, signingKey string, tolera
 	}
 
 	expectedSignature := computeSignature(header.timestamp, payload, signingKey)
-	expiredTimestamp := time.Since(header.timestamp) > tolerance
-	if enforceTolerance && expiredTimestamp {
+	// The tolerance window applies in both directions: a timestamp far in
+	// the future is just as stale as one in the past, but time.Since
+	// returns a negative duration for it, so a one-sided comparison would
+	// accept future-dated signatures until that time arrives.
+	sinceTimestamp := time.Since(header.timestamp)
+	if enforceTolerance && (sinceTimestamp > tolerance || sinceTimestamp < -tolerance) {
 		return ErrTooOld
 	}
 

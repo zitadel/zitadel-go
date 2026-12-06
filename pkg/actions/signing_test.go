@@ -94,6 +94,18 @@ func Test_validatePayload(t *testing.T) {
 	}
 }
 
+func Test_validatePayload_futureTimestamp(t *testing.T) {
+	payload := []byte("test")
+	signingKey := "testSigningKey"
+	// A timestamp far in the future is outside the tolerance window just
+	// like one in the past: time.Since(future) is negative, so a one-sided
+	// check would accept the signature indefinitely until that time passes.
+	futureHeader := ComputeSignatureHeader(time.Now().Add(time.Hour), payload, signingKey)
+
+	err := ValidatePayload(payload, futureHeader, signingKey)
+	require.Equal(t, ErrTooOld, err)
+}
+
 func Test_ValidatePayloadFromRequest(t *testing.T) {
 	tnow := time.Now()
 	payload := []byte("test")
