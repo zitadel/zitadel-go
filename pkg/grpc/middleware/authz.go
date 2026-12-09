@@ -62,10 +62,7 @@ func (i *Interceptor[T]) intercept(ctx context.Context, method string) (context.
 		}
 		authCtx, err := i.authorizer.CheckAuthorization(ctx, metadata.ExtractIncoming(ctx).Get(authorization.HeaderName), checks...)
 		if err != nil {
-			if errors.Is(err, &authorization.UnauthorizedErr{}) {
-				return nil, status.Error(codes.Unauthenticated, err.Error())
-			}
-			return nil, status.Error(codes.PermissionDenied, err.Error())
+			return nil, status.Error(statusCode(err), err.Error())
 		}
 		return authorization.WithAuthContext(ctx, authCtx), nil
 	}
@@ -81,4 +78,18 @@ type serverStream struct {
 
 func (s *serverStream) Context() context.Context {
 	return s.ctx
+}
+
+// statusCode maps a failed authorization check to the code it is reported with.
+// An unavailable ZITADEL is not a verdict on the caller's token, so it is reported as
+// Unavailable, which callers may retry, and not as PermissionDenied, which they may not.
+func statusCode(err error) codes.Code {
+	switch {
+	case errors.Is(err, &authorization.UnauthorizedErr{}):
+		return codes.Unauthenticated
+	case errors.Is(err, &authorization.ServiceUnavailableErr{}):
+		return codes.Unavailable
+	default:
+		return codes.PermissionDenied
+	}
 }

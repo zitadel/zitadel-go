@@ -2,7 +2,9 @@ package middleware_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -10,8 +12,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/zitadel/zitadel-go/v3/pkg/authorization"
+	"github.com/zitadel/zitadel-go/v3/pkg/authorization/oauth"
 	"github.com/zitadel/zitadel-go/v3/pkg/http/middleware"
 	"github.com/zitadel/zitadel-go/v3/pkg/http/middleware/internal"
+	"github.com/zitadel/zitadel-go/v3/pkg/zitadel"
 )
 
 // TestInterceptor_RequireAuthorization_Success verifies that when authorization
@@ -319,4 +323,94 @@ func TestInterceptor_Context(t *testing.T) {
 	assert.Equal(t, expectedAuthCtx, retrievedAuthCtx)
 	assert.Equal(t, "user-123", retrievedAuthCtx.UserID())
 	assert.Equal(t, "org-456", retrievedAuthCtx.OrganizationID())
+}
+
+// TestInterceptor_RequireAuthorization_ServiceUnavailable verifies that when the
+// authorization check fails because ZITADEL itself is unavailable, the middleware
+// returns 503 and does not call the handler.
+func TestInterceptor_RequireAuthorization_ServiceUnavailable(t *testing.T) {
+	checker := &internal.MockAuthorizationChecker{
+		Err: authorization.NewErrorServiceUnavailable(errors.New("token introspection failed: http status not ok: 503 Service Unavailable")),
+	}
+	interceptor := middleware.New(checker)
+
+	var handlerCalled bool
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handlerCalled = true
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("success"))
+	})
+
+	wrappedHandler := interceptor.RequireAuthorization()(handler)
+
+	request := httptest.NewRequest(http.MethodGet, "/api/protected", nil)
+	request.Header.Set("Authorization", "Bearer valid-token")
+	response := httptest.NewRecorder()
+
+	wrappedHandler.ServeHTTP(response, request)
+
+	assert.Equal(t, http.StatusServiceUnavailable, response.Code)
+	assert.False(t, handlerCalled)
+}
+
+// TestInterceptor_RequireAuthorization_IntrospectionOutage drives the whole
+// authorization chain, from the middleware down to a real introspection call, against an
+// instance whose introspection endpoint is failing. A valid caller must not be told that
+// the token was rejected.
+func TestInterceptor_RequireAuthorization_IntrospectionOutage(t *testing.T) {
+	for _, status := range []int{http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			interceptor := middleware.New(failingIntrospection(t, status))
+
+			var handlerCalled bool
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				handlerCalled = true
+			})
+
+			request := httptest.NewRequest(http.MethodGet, "/api/protected", nil)
+			request.Header.Set("Authorization", "Bearer some-access-token")
+			response := httptest.NewRecorder()
+
+			interceptor.RequireAuthorization()(handler).ServeHTTP(response, request)
+
+			assert.Equal(t, http.StatusServiceUnavailable, response.Code)
+			assert.False(t, handlerCalled)
+		})
+	}
+}
+
+// failingIntrospection starts an instance which serves a discovery document but answers
+// every introspection request with the given status, and returns an authorizer for it.
+func failingIntrospection(t *testing.T, status int) *authorization.Authorizer[*oauth.IntrospectionContext] {
+	t.Helper()
+
+	var issuer string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"issuer":                 issuer,
+			"token_endpoint":         issuer + "/oauth/v2/token",
+			"introspection_endpoint": issuer + "/oauth/v2/introspect",
+		})
+	})
+	mux.HandleFunc("/oauth/v2/introspect", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "the instance is down", status)
+	})
+
+	server := httptest.NewUnstartedServer(mux)
+	host, port, err := net.SplitHostPort(server.Listener.Addr().String())
+	require.NoError(t, err)
+	issuer = "http://" + server.Listener.Addr().String()
+	server.Start()
+	t.Cleanup(server.Close)
+
+	authorizer, err := authorization.New(context.Background(),
+		zitadel.New(host, zitadel.WithInsecure(port)),
+		oauth.WithIntrospection[*oauth.IntrospectionContext](
+			oauth.ClientIDSecretIntrospectionAuthentication("client-id", "client-secret"),
+		),
+	)
+	require.NoError(t, err)
+	return authorizer
 }

@@ -23,11 +23,7 @@ func (i *Interceptor[T]) RequireAuthorization(options ...authorization.CheckOpti
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			ctx, err := i.authorizer.CheckAuthorization(req.Context(), req.Header.Get(authorization.HeaderName), options...)
 			if err != nil {
-				if errors.Is(err, &authorization.UnauthorizedErr{}) {
-					http.Error(w, err.Error(), http.StatusUnauthorized)
-					return
-				}
-				http.Error(w, err.Error(), http.StatusForbidden)
+				http.Error(w, err.Error(), statusCode(err))
 				return
 			}
 			req = req.WithContext(authorization.WithAuthContext(req.Context(), ctx))
@@ -50,4 +46,18 @@ func (i *Interceptor[T]) CheckAuthorization(options ...authorization.CheckOption
 
 func (i *Interceptor[T]) Context(ctx context.Context) T {
 	return authorization.Context[T](ctx)
+}
+
+// statusCode maps a failed authorization check to the status it is reported with.
+// An unavailable ZITADEL is not a verdict on the caller's token, so it must not be
+// reported as a rejection the caller could do something about.
+func statusCode(err error) int {
+	switch {
+	case errors.Is(err, &authorization.UnauthorizedErr{}):
+		return http.StatusUnauthorized
+	case errors.Is(err, &authorization.ServiceUnavailableErr{}):
+		return http.StatusServiceUnavailable
+	default:
+		return http.StatusForbidden
+	}
 }
