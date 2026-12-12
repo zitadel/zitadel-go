@@ -2,7 +2,6 @@
 package internal
 
 import (
-	"context"
 	"errors"
 
 	"github.com/zitadel/zitadel-go/v3/pkg/authentication"
@@ -24,7 +23,7 @@ func NewMockSessionStore[T authentication.Ctx]() *MockSessionStore[T] {
 }
 
 // Set stores a session with the given ID and marks SetCalled as true.
-func (m *MockSessionStore[T]) Set(_ context.Context, id string, session T) error {
+func (m *MockSessionStore[T]) Set(id string, session T) error {
 	m.SetCalled = true
 	m.Store[id] = session
 	return nil
@@ -32,7 +31,7 @@ func (m *MockSessionStore[T]) Set(_ context.Context, id string, session T) error
 
 // Get retrieves a session by ID and marks GetCalled as true.
 // Returns an error if the session ID is not found.
-func (m *MockSessionStore[T]) Get(_ context.Context, id string) (T, error) {
+func (m *MockSessionStore[T]) Get(id string) (T, error) {
 	m.GetCalled = true
 	s, ok := m.Store[id]
 	if !ok {

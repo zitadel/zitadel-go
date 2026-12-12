@@ -141,6 +141,20 @@ func (a *Authenticator[T]) Authenticate(w http.ResponseWriter, r *http.Request, 
 	a.authN.Authenticate(w, r, stateParam)
 }
 
+func (a *Authenticator[T]) setSession(ctx context.Context, id string, session T) error {
+	if store, ok := a.sessions.(ContextualSessions[T]); ok {
+		return store.SetContext(ctx, id, session)
+	}
+	return a.sessions.Set(id, session)
+}
+
+func (a *Authenticator[T]) getSession(ctx context.Context, id string) (T, error) {
+	if store, ok := a.sessions.(ContextualSessions[T]); ok {
+		return store.GetContext(ctx, id)
+	}
+	return a.sessions.Get(id)
+}
+
 // Callback handles the redirect back from the Login UI. On successful authentication a new session
 // will be created and its id will be stored in a cookie.
 // The user will be redirected to the initially requested UI (passed as encrypted state)
@@ -198,7 +212,7 @@ func (a *Authenticator[T]) Callback(w http.ResponseWriter, req *http.Request) {
 
 	// Original stateful mode: Store session in memory.
 	id := uuid.NewString()
-	if err = a.sessions.Set(req.Context(), id, authCtx); err != nil {
+	if err = a.setSession(req.Context(), id, authCtx); err != nil {
 		a.logger.Error("unable to save session", "error", err, "id", id)
 		http.Error(w, "session could not be stored", http.StatusInternalServerError)
 		return
@@ -269,7 +283,7 @@ func (a *Authenticator[T]) IsAuthenticated(req *http.Request) (T, error) {
 	}
 
 	// Original stateful mode: Use decrypted value as session ID to look up in the store.
-	session, err := a.sessions.Get(req.Context(), sessionValue)
+	session, err := a.getSession(req.Context(), sessionValue)
 	if err != nil {
 		a.logger.Log(req.Context(), slog.LevelWarn, "no session found for cookie", "sessionID", sessionValue)
 		return t, ErrNoSession

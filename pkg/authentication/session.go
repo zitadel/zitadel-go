@@ -7,9 +7,27 @@ import (
 )
 
 // Sessions is an abstraction of the session storage.
+//
+// Set and Get keep their original signatures so existing session store
+// implementations continue to compile. A store passed to [WithSessionStore]
+// that also implements [ContextualSessions] receives the HTTP request context.
 type Sessions[T Ctx] interface {
-	Set(ctx context.Context, id string, session T) error
-	Get(ctx context.Context, id string) (T, error)
+	Set(id string, session T) error
+	Get(id string) (T, error)
+}
+
+// ContextualSessions is an optional extension of [Sessions].
+//
+// Implement it on the same store passed to [WithSessionStore] when Set and Get
+// need the HTTP request context (cancellation, deadlines, tracing). The
+// authenticator calls SetContext and GetContext in that case. Stores that only
+// implement Sessions are still called, through the original methods.
+//
+// The methods are named SetContext and GetContext because a Go type cannot
+// have two methods named Set, or two named Get, with different signatures.
+type ContextualSessions[T Ctx] interface {
+	SetContext(ctx context.Context, id string, session T) error
+	GetContext(ctx context.Context, id string) (T, error)
 }
 
 // InMemorySessions implements the [Sessions] interface by storing sessions
@@ -62,7 +80,7 @@ func NewInMemorySessions[T Ctx]() Sessions[T] {
 	}
 }
 
-func (s *InMemorySessions[T]) Get(_ context.Context, id string) (T, error) {
+func (s *InMemorySessions[T]) Get(id string) (T, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	t, ok := s.sessions[id]
@@ -72,7 +90,7 @@ func (s *InMemorySessions[T]) Get(_ context.Context, id string) (T, error) {
 	return t, nil
 }
 
-func (s *InMemorySessions[T]) Set(_ context.Context, id string, session T) error {
+func (s *InMemorySessions[T]) Set(id string, session T) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sessions[id] = session

@@ -1,7 +1,6 @@
 package authentication
 
 import (
-	"context"
 	"sync"
 	"testing"
 
@@ -21,10 +20,10 @@ func TestInMemorySessions_SetAndGet(t *testing.T) {
 	sessions := NewInMemorySessions[*dummyCtx]()
 
 	ctx := &dummyCtx{subject: "user-1"}
-	err := sessions.Set(context.Background(), "sess-1", ctx)
+	err := sessions.Set("sess-1", ctx)
 	require.NoError(t, err)
 
-	got, err := sessions.Get(context.Background(), "sess-1")
+	got, err := sessions.Get("sess-1")
 	require.NoError(t, err)
 	assert.Equal(t, "user-1", got.subject)
 }
@@ -32,17 +31,17 @@ func TestInMemorySessions_SetAndGet(t *testing.T) {
 func TestInMemorySessions_GetNotFound(t *testing.T) {
 	sessions := NewInMemorySessions[*dummyCtx]()
 
-	_, err := sessions.Get(context.Background(), "nonexistent")
+	_, err := sessions.Get("nonexistent")
 	assert.Error(t, err)
 }
 
 func TestInMemorySessions_Overwrite(t *testing.T) {
 	sessions := NewInMemorySessions[*dummyCtx]()
 
-	_ = sessions.Set(context.Background(), "sess-1", &dummyCtx{subject: "first"})
-	_ = sessions.Set(context.Background(), "sess-1", &dummyCtx{subject: "second"})
+	_ = sessions.Set("sess-1", &dummyCtx{subject: "first"})
+	_ = sessions.Set("sess-1", &dummyCtx{subject: "second"})
 
-	got, err := sessions.Get(context.Background(), "sess-1")
+	got, err := sessions.Get("sess-1")
 	require.NoError(t, err)
 	assert.Equal(t, "second", got.subject)
 }
@@ -56,8 +55,8 @@ func TestInMemorySessions_ConcurrentAccess(t *testing.T) {
 		go func(n int) {
 			defer wg.Done()
 			for j := 0; j < 100; j++ {
-				_ = sessions.Set(context.Background(), "key", &dummyCtx{subject: "user"})
-				_, _ = sessions.Get(context.Background(), "key")
+				_ = sessions.Set("key", &dummyCtx{subject: "user"})
+				_, _ = sessions.Get("key")
 			}
 		}(i)
 	}
