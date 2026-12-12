@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -143,6 +144,138 @@ func TestSessionHandling(t *testing.T) {
 		assert.Equal(t, authCtx.GetUserInfo().GetSubject(), ctx.GetUserInfo().GetSubject())
 		assert.False(t, sessions.GetCalled)
 	})
+}
+
+type sessionCtxKey struct{}
+
+type legacySessionStore struct {
+	setCalls int
+	getCalls int
+	store    map[string]testContext
+}
+
+func (s *legacySessionStore) Set(id string, session testContext) error {
+	s.setCalls++
+	s.store[id] = session
+	return nil
+}
+
+func (s *legacySessionStore) Get(id string) (testContext, error) {
+	s.getCalls++
+	session, ok := s.store[id]
+	if !ok {
+		return nil, errors.New("session not found")
+	}
+	return session, nil
+}
+
+type ctxCapturingSessionStore struct {
+	setCtx          context.Context
+	getCtx          context.Context
+	setContextCalls int
+	getContextCalls int
+	legacyCalls     int
+	store           map[string]testContext
+}
+
+func (s *ctxCapturingSessionStore) Set(string, testContext) error {
+	s.legacyCalls++
+	return errors.New("Sessions.Set called")
+}
+
+func (s *ctxCapturingSessionStore) Get(string) (testContext, error) {
+	s.legacyCalls++
+	return nil, errors.New("Sessions.Get called")
+}
+
+func (s *ctxCapturingSessionStore) SetContext(ctx context.Context, id string, session testContext) error {
+	s.setContextCalls++
+	s.setCtx = ctx
+	s.store[id] = session
+	return nil
+}
+
+func (s *ctxCapturingSessionStore) GetContext(ctx context.Context, id string) (testContext, error) {
+	s.getContextCalls++
+	s.getCtx = ctx
+	session, ok := s.store[id]
+	if !ok {
+		return nil, errors.New("session not found")
+	}
+	return session, nil
+}
+
+var (
+	_ authentication.Sessions[testContext]           = (*legacySessionStore)(nil)
+	_ authentication.Sessions[testContext]           = (*ctxCapturingSessionStore)(nil)
+	_ authentication.ContextualSessions[testContext] = (*ctxCapturingSessionStore)(nil)
+)
+
+func TestLegacySessionStoreStillWorks(t *testing.T) {
+	encKey := generateEncryptionKey()
+	handler := &stubHandler{callbackCtx: newAuthContext("user"), encKey: encKey}
+	initHandler := func(_ context.Context, _ *zitadel.Zitadel) (authentication.Handler[testContext], error) {
+		return handler, nil
+	}
+
+	store := &legacySessionStore{store: make(map[string]testContext)}
+	auth, err := authentication.New(context.Background(), nil, encKey, initHandler,
+		authentication.WithSessionStore[testContext](store),
+	)
+	require.NoError(t, err)
+
+	rec := httptest.NewRecorder()
+	auth.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/auth/callback", nil))
+	require.Equal(t, http.StatusFound, rec.Code)
+	require.Equal(t, 1, store.setCalls)
+	require.Equal(t, 0, store.getCalls)
+
+	cookie := rec.Result().Cookies()[0]
+	lookupReq := httptest.NewRequest(http.MethodGet, "/protected", nil)
+	lookupReq.AddCookie(cookie)
+	got, err := auth.IsAuthenticated(lookupReq)
+	require.NoError(t, err)
+	assert.Equal(t, "user", got.GetUserInfo().GetSubject())
+	assert.Equal(t, 1, store.getCalls)
+}
+
+// TestSessionStoreReceivesRequestContext asserts that a store implementing
+// ContextualSessions receives the HTTP request context, and that the original
+// Sessions methods are not used for that store.
+func TestSessionStoreReceivesRequestContext(t *testing.T) {
+	encKey := generateEncryptionKey()
+	handler := &stubHandler{callbackCtx: newAuthContext("user"), encKey: encKey}
+	initHandler := func(_ context.Context, _ *zitadel.Zitadel) (authentication.Handler[testContext], error) {
+		return handler, nil
+	}
+
+	store := &ctxCapturingSessionStore{store: make(map[string]testContext)}
+	auth, err := authentication.New(context.Background(), nil, encKey, initHandler,
+		authentication.WithSessionStore[testContext](store),
+	)
+	require.NoError(t, err)
+
+	rec := httptest.NewRecorder()
+	callbackReq := httptest.NewRequest(http.MethodGet, "/auth/callback", nil).
+		WithContext(context.WithValue(context.Background(), sessionCtxKey{}, "callback-ctx"))
+	auth.ServeHTTP(rec, callbackReq)
+	require.Equal(t, http.StatusFound, rec.Code)
+	require.Equal(t, 1, store.setContextCalls)
+	require.Equal(t, 0, store.legacyCalls)
+	require.NotNil(t, store.setCtx)
+	assert.Equal(t, "callback-ctx", store.setCtx.Value(sessionCtxKey{}))
+
+	cookie := rec.Result().Cookies()[0]
+	lookupReq := httptest.NewRequest(http.MethodGet, "/protected", nil).
+		WithContext(context.WithValue(context.Background(), sessionCtxKey{}, "lookup-ctx"))
+	lookupReq.AddCookie(cookie)
+
+	_, err = auth.IsAuthenticated(lookupReq)
+	require.NoError(t, err)
+	require.Equal(t, 1, store.getContextCalls)
+	require.Equal(t, 0, store.legacyCalls)
+	require.NotNil(t, store.getCtx)
+	assert.Equal(t, "lookup-ctx", store.getCtx.Value(sessionCtxKey{}))
 }
 
 func newExpiredAuthContext(subject string) testContext {
