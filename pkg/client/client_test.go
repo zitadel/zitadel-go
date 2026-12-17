@@ -471,3 +471,77 @@ func TestNew_SkipVerifyWithAnInjectedNonTransport_ReturnsAnError(t *testing.T) {
 type roundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestNew_TransportHeaders_WithUserUnaryInterceptor(t *testing.T) {
+	var mu sync.Mutex
+	var gotTransportHeader string
+	var gotUserHeader string
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	srv := grpc.NewServer(grpc.UnknownServiceHandler(func(_ any, stream grpc.ServerStream) error {
+		md, _ := metadata.FromIncomingContext(stream.Context())
+		mu.Lock()
+		gotTransportHeader = strings.Join(md.Get("x-foo"), ",")
+		gotUserHeader = strings.Join(md.Get("x-user"), ",")
+		mu.Unlock()
+		return status.Error(codes.Unimplemented, "not implemented")
+	}))
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.GracefulStop)
+
+	_, port, err := net.SplitHostPort(lis.Addr().String())
+	require.NoError(t, err)
+
+	userInterceptor := func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+		ctx = metadata.AppendToOutgoingContext(ctx, "x-user", "custom")
+		return invoker(ctx, method, req, reply, cc, opts...)
+	}
+
+	c, err := New(context.Background(),
+		zitadel.New("127.0.0.1", zitadel.WithInsecure(port), zitadel.WithTransportHeader("x-foo", "bar")),
+		WithGRPCDialOptions(grpc.WithUnaryInterceptor(userInterceptor)),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.Close() })
+
+	_ = c.connection.Invoke(context.Background(), "/zitadel.test.Service/Method", &emptypb.Empty{}, &emptypb.Empty{})
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, "bar", gotTransportHeader)
+	assert.Equal(t, "custom", gotUserHeader)
+}
+
+func TestNew_TransportHeaders_StreamRPC(t *testing.T) {
+	var mu sync.Mutex
+	var gotTransportHeader string
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	srv := grpc.NewServer(grpc.UnknownServiceHandler(func(_ any, stream grpc.ServerStream) error {
+		md, _ := metadata.FromIncomingContext(stream.Context())
+		mu.Lock()
+		gotTransportHeader = strings.Join(md.Get("x-foo"), ",")
+		mu.Unlock()
+		return status.Error(codes.Unimplemented, "not implemented")
+	}))
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.GracefulStop)
+
+	_, port, err := net.SplitHostPort(lis.Addr().String())
+	require.NoError(t, err)
+
+	c, err := New(context.Background(),
+		zitadel.New("127.0.0.1", zitadel.WithInsecure(port), zitadel.WithTransportHeader("x-foo", "bar")),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.Close() })
+
+	stream, err := c.connection.NewStream(context.Background(), &grpc.StreamDesc{StreamName: "Stream", ServerStreams: true}, "/zitadel.test.Service/Stream")
+	require.NoError(t, err)
+	var msg emptypb.Empty
+	_ = stream.RecvMsg(&msg)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, "bar", gotTransportHeader)
+}
