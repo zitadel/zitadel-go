@@ -6,7 +6,6 @@ import (
 	"fmt"
 	gohttp "net/http"
 	"slices"
-	"strings"
 
 	"github.com/zitadel/oidc/v3/pkg/client"
 	"github.com/zitadel/oidc/v3/pkg/op"
@@ -68,11 +67,10 @@ func WithJWT(clientID string, httpClient *gohttp.Client, options ...op.AccessTok
 // [*IntrospectionContext] populated with the claims from the validated JWT.
 // This provides a fast, offline alternative to token introspection.
 func (j *JWTVerification) CheckAuthorization(ctx context.Context, authorizationToken string) (*IntrospectionContext, error) {
-	accessToken, ok := strings.CutPrefix(authorizationToken, oidc.BearerToken)
-	if !ok {
-		return nil, ErrInvalidAuthorizationHeader
+	accessToken, err := extractBearerToken(authorizationToken)
+	if err != nil {
+		return nil, err
 	}
-	accessToken = strings.TrimSpace(accessToken)
 
 	claims, err := op.VerifyAccessToken[*oidc.AccessTokenClaims](ctx, accessToken, j.verifier)
 	if err != nil {

@@ -59,6 +59,48 @@ func TestIntrospectionVerification_CheckAuthorization(t *testing.T) {
 			wantErr: ErrIntrospectionFailed,
 		},
 		{
+			name: "missing space after Bearer",
+			i: IntrospectionVerification[*introspection]{
+				ResourceServer: &resourceServer{
+					client: mockClient([]byte(`{"active": true, "sub": "sub"}`), 200),
+				},
+			},
+			args: args{
+				ctx:                context.Background(),
+				authorizationToken: "Bearervalid",
+			},
+			wantErr: ErrInvalidAuthorizationHeader,
+		},
+		{
+			name: "empty token after Bearer",
+			i: IntrospectionVerification[*introspection]{
+				ResourceServer: &resourceServer{
+					client: mockClient([]byte(`{"active": true, "sub": "sub"}`), 200),
+				},
+			},
+			args: args{
+				ctx:                context.Background(),
+				authorizationToken: "Bearer ",
+			},
+			wantErr: ErrInvalidAuthorizationHeader,
+		},
+		{
+			name: "leading whitespace before Bearer",
+			i: IntrospectionVerification[*introspection]{
+				ResourceServer: &resourceServer{
+					client: mockClient([]byte(`{"active": true, "sub": "sub"}`), 200),
+				},
+			},
+			args: args{
+				ctx:                context.Background(),
+				authorizationToken: " Bearer valid",
+			},
+			wantResp: &introspection{
+				Active:  true,
+				Subject: "sub",
+			},
+		},
+		{
 			name: "introspection succeeded",
 			i: IntrospectionVerification[*introspection]{
 				ResourceServer: &resourceServer{
