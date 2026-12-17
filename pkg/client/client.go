@@ -168,13 +168,15 @@ func newConnection(
 		grpc.WithPerRPCCredentials(&cred{tls: zitadel.IsTLS(), tokenSource: tokenSource}),
 	}
 
-	if len(zitadel.TransportHeaders()) > 0 {
-		dialOptions = append(dialOptions, grpc.WithUnaryInterceptor(func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
-			for k, v := range zitadel.TransportHeaders() {
-				ctx = metadata.AppendToOutgoingContext(ctx, k, v)
-			}
-			return invoker(ctx, method, req, reply, cc, opts...)
-		}))
+	if headers := zitadel.TransportHeaders(); len(headers) > 0 {
+		dialOptions = append(dialOptions,
+			grpc.WithChainUnaryInterceptor(func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+				return invoker(appendTransportHeaders(ctx, headers), method, req, reply, cc, opts...)
+			}),
+			grpc.WithChainStreamInterceptor(func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+				return streamer(appendTransportHeaders(ctx, headers), desc, cc, method, opts...)
+			}),
+		)
 	}
 
 	if host, ok := httpclient.Host(zitadel.TransportHeaders()); ok && !zitadel.IsTLS() {
@@ -185,6 +187,13 @@ func newConnection(
 
 	//nolint:staticcheck // grpc.DialContext is kept for backward compatibility across supported gRPC versions.
 	return grpc.DialContext(ctx, zitadel.Host(), dialOptions...)
+}
+
+func appendTransportHeaders(ctx context.Context, headers map[string]string) context.Context {
+	for k, v := range headers {
+		ctx = metadata.AppendToOutgoingContext(ctx, k, v)
+	}
+	return ctx
 }
 
 // Deprecated: use ActionServiceV2 instead
