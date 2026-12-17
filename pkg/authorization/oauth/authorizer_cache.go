@@ -3,11 +3,9 @@ package oauth
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/zitadel/oidc/v3/pkg/client/rs"
-	"github.com/zitadel/oidc/v3/pkg/oidc"
 )
 
 // TokenCache defines a minimal interface for caching introspection results.
@@ -58,13 +56,9 @@ func (v *IntrospectionVerificationWithCache[T]) CheckAuthorization(
 ) (resp T, err error) {
 	var zero T
 
-	token, ok := strings.CutPrefix(authorizationToken, oidc.BearerToken)
-	if !ok {
-		return zero, ErrInvalidAuthorizationHeader
-	}
-	token = strings.TrimSpace(token)
-	if token == "" {
-		return zero, ErrInvalidAuthorizationHeader
+	token, err := extractBearerToken(authorizationToken)
+	if err != nil {
+		return zero, err
 	}
 
 	if v.cache != nil {

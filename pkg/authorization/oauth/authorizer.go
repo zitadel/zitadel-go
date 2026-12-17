@@ -89,13 +89,26 @@ func DefaultAuthorization(path string) authorization.VerifierInitializer[*Intros
 // checking the authorizationToken on the OAuth2 introspection endpoint.
 // On success, it will return a generic struct of type [T] of the [IntrospectionVerification].
 func (i *IntrospectionVerification[T]) CheckAuthorization(ctx context.Context, authorizationToken string) (resp T, err error) {
-	accessToken, ok := strings.CutPrefix(authorizationToken, oidc.BearerToken)
-	if !ok {
-		return resp, ErrInvalidAuthorizationHeader
+	accessToken, err := extractBearerToken(authorizationToken)
+	if err != nil {
+		return resp, err
 	}
-	resp, err = rs.Introspect[T](ctx, i.ResourceServer, strings.TrimSpace(accessToken))
+	resp, err = rs.Introspect[T](ctx, i.ResourceServer, accessToken)
 	if err != nil {
 		return resp, fmt.Errorf("%w: %v", ErrIntrospectionFailed, err)
 	}
 	return resp, nil
+}
+
+func extractBearerToken(authorizationToken string) (string, error) {
+	trimmed := strings.TrimSpace(authorizationToken)
+	accessToken, ok := strings.CutPrefix(trimmed, oidc.BearerToken+" ")
+	if !ok {
+		return "", ErrInvalidAuthorizationHeader
+	}
+	accessToken = strings.TrimSpace(accessToken)
+	if accessToken == "" {
+		return "", ErrInvalidAuthorizationHeader
+	}
+	return accessToken, nil
 }
