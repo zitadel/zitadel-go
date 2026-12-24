@@ -41,6 +41,7 @@ func SetOrgID(ctx context.Context, orgID string) context.Context {
 	if !ok {
 		return metadata.AppendToOutgoingContext(ctx, client.OrgHeader, orgID)
 	}
+	md = md.Copy()
 	md.Set(client.OrgHeader, orgID)
 	return metadata.NewOutgoingContext(ctx, md)
 }
